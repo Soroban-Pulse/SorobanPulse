@@ -1,5 +1,17 @@
-/// GraphQL API layer for Soroban Pulse events
-/// Issue #683: Add GraphQL API layer for more flexible event querying
+//! GraphQL API layer for Soroban Pulse events.
+//!
+//! Issue #683: Add GraphQL API layer for more flexible event querying.
+//!
+//! # Maturity: Experimental
+//!
+//! This module is **experimental and not yet wired up**. The schema, resolvers
+//! and query guards below are implemented, but the GraphQL endpoint is not
+//! mounted in the HTTP router — see `src/routes.rs`, where the GraphQL route
+//! currently returns an empty `Router::new()`. Do not rely on this API being
+//! reachable in a deployment.
+//!
+//! See `docs/feature-maturity.md` for the authoritative maturity status of this
+//! and other subsystems.
 
 use async_graphql::{
     Context, InputObject, Object, Schema, Subscription, ID, SimpleObject,
@@ -499,9 +511,13 @@ pub struct Subscription;
 impl Subscription {
     /// Subscribe to new events matching optional filters
     /// Supports filtering by contract_id, event_type, tx_hash, and ledger range
+    ///
+    /// `contractId` (issue #1350) is a shorthand for `filter.contractId`; when
+    /// both are supplied the event must match both.
     async fn events(
         &self,
         ctx: &Context<'_>,
+        contract_id: Option<String>,
         filter: Option<EventFilter>,
     ) -> impl Stream<Item = Event> {
         let event_rx = ctx
@@ -520,6 +536,12 @@ impl Subscription {
                     Ok(e) => e,
                     Err(_) => return std::future::ready(None),
                 };
+
+                if let Some(ref cid) = contract_id {
+                    if event.contract_id != *cid {
+                        return std::future::ready(None);
+                    }
+                }
 
                 // Apply filters if provided
                 if let Some(ref f) = filter {

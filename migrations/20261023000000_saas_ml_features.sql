@@ -44,7 +44,10 @@ CREATE TABLE IF NOT EXISTS saas_tenants (
     sla_uptime_percentage DOUBLE PRECISION NOT NULL DEFAULT 95.0,
     dedicated_support BOOLEAN NOT NULL DEFAULT FALSE,
     custom_branding BOOLEAN NOT NULL DEFAULT FALSE,
-    api_keys TEXT[] NOT NULL DEFAULT '{}',
+    -- NOTE: API keys are NOT stored here. They live in the hashed `api_keys`
+    -- table (see 20261017000000_api_keys.sql). The legacy plaintext
+    -- `api_keys TEXT[]` column was removed by 20261101000000_saas_api_keys_hashed.sql
+    -- (issue #1429).
     billing_email VARCHAR(255),
     billing_id VARCHAR(255),
     metadata JSONB NOT NULL DEFAULT '{}',
@@ -148,7 +151,7 @@ CREATE TABLE IF NOT EXISTS ml_predictions (
 
 CREATE INDEX IF NOT EXISTS idx_ml_predictions_model ON ml_predictions(model_id, prediction_time DESC);
 CREATE INDEX IF NOT EXISTS idx_ml_predictions_type ON ml_predictions(prediction_type);
-CREATE INDEX IF NOT EXISTS idx_ml_predictions_valid ON ml_predictions(valid_until) WHERE valid_until > NOW();
+CREATE INDEX IF NOT EXISTS idx_ml_predictions_valid ON ml_predictions(valid_until) WHERE valid_until IS NOT NULL;
 
 -- Intelligent filters table
 CREATE TABLE IF NOT EXISTS intelligent_filters (
@@ -177,7 +180,7 @@ CREATE INDEX IF NOT EXISTS idx_intelligent_filters_confidence ON intelligent_fil
 -- Add tenant_id to events table if not exists
 DO $$
 BEGIN
-    IF NOT EXISTS (
+    IF to_regclass('events') IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM information_schema.columns
         WHERE table_name = 'events' AND column_name = 'tenant_id'
     ) THEN
@@ -189,7 +192,7 @@ END $$;
 -- Add tenant_id to subscriptions table if not exists
 DO $$
 BEGIN
-    IF NOT EXISTS (
+    IF to_regclass('subscriptions') IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM information_schema.columns
         WHERE table_name = 'subscriptions' AND column_name = 'tenant_id'
     ) THEN

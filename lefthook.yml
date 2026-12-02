@@ -13,5 +13,12 @@ pre-commit:
       run: cargo deny check
       glob: "Cargo.toml"
     gen-openapi:
-      run: cargo run --bin gen_openapi > openapi.json && cp openapi.json docs/openapi.json && git add openapi.json docs/openapi.json
+      run: cargo run --features dev-tools --bin gen_openapi > openapi.json && cp openapi.json docs/openapi.json && git add openapi.json docs/openapi.json
       glob: "*.rs"
+    repo-integrity:
+      run: bash scripts/repo-integrity.sh
+      glob: "*.{json,toml,yml,yaml,rs}"
+      files: git diff --name-only --cached
+      root: "."
+      exclude:
+        - "migrations/**"

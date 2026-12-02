@@ -1,5 +1,13 @@
 -- Down migration for 20261023000000_saas_ml_features.sql
 -- (Renamed from 20250826_saas_ml_features.sql — see that file for history.)
+
+-- Remove the hashed keys that were migrated from saas_tenants.api_keys.
+-- The forward migration names them with the 'saas-tenant:' prefix.
+DELETE FROM api_keys WHERE name LIKE 'saas-tenant:%';
+
+-- Restore the legacy plaintext column (values are unrecoverable; see above).
+ALTER TABLE saas_tenants
+    ADD COLUMN IF NOT EXISTS api_keys TEXT[] NOT NULL DEFAULT '{}';
 DROP INDEX IF EXISTS idx_saas_tenants_tenant_id;
 DROP INDEX IF EXISTS idx_saas_tenants_status;
 DROP INDEX IF EXISTS idx_saas_tenants_tier;

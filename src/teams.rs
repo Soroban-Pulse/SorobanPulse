@@ -1,4 +1,3 @@
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::sleep;
@@ -7,7 +6,15 @@ use tracing::{error, info, warn};
 use crate::{
     metrics,
     models::{Event, EventType},
+    net::outbound::OutboundClient,
 };
+
+/// Hosts that Microsoft Teams incoming webhooks are legitimately served from.
+const TEAMS_ALLOWED_HOSTS: &[&str] = &[
+    "outlook.office.com",
+    "outlook.office365.com",
+    "webhook.office.com",
+];
 
 /// A user to @-mention in a Teams Adaptive Card, via the `msteams.entities`
 /// mention pattern (Teams doesn't support a plain `<@id>`-style mention
@@ -36,20 +43,61 @@ pub struct TeamsConfig {
 
 /// Teams API client for Adaptive Card webhook notifications.
 pub struct TeamsClient {
-    client: Client,
+    client: OutboundClient,
     webhook_url: String,
 }
 
 impl TeamsClient {
     pub fn new(config: TeamsConfig) -> Result<Self, crate::error::InitError> {
-        let client = crate::net::outbound::build_http_client(
-            Client::builder().timeout(Duration::from_secs(10)),
-            "teams",
-        )?;
+        let client = OutboundClient::builder("teams")
+            .timeout(Duration::from_secs(10))
+            .allowed_hosts(TEAMS_ALLOWED_HOSTS.iter().copied())
+            .build()?;
 
         Ok(Self {
             client,
             webhook_url: config.webhook_url,
+        })
+    }
+
+    /// Send a plain Adaptive Card confirming the integration works
+    /// (`POST /v1/subscriptions/{id}/test`, issue #1348).
+    pub async fn send_test_message(
+        &self,
+        subscription_id: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let payload = Self::test_payload(subscription_id);
+        let response = self
+            .client
+            .post(&self.webhook_url)
+            .json(&payload)
+            .send()
+            .await?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            Err(format!("Teams API error ({status}): {body}").into())
+        }
+    }
+
+    /// Message envelope for the integration test card.
+    pub fn test_payload(subscription_id: &str) -> Value {
+        json!({
+            "type": "message",
+            "attachments": [{
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "content": {
+                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                    "type": "AdaptiveCard",
+                    "version": "1.4",
+                    "body": [
+                        { "type": "TextBlock", "text": "Soroban Pulse test notification", "weight": "Bolder", "size": "Medium" },
+                        { "type": "TextBlock", "text": format!("Subscription {subscription_id} is connected to this Teams channel."), "wrap": true }
+                    ]
+                }
+            }]
         })
     }
 
@@ -259,12 +307,42 @@ mod tests {
     }
 
     #[test]
+    fn test_test_payload_is_adaptive_card() {
+        let p = TeamsClient::test_payload("sub-1");
+        assert_eq!(p["type"], "message");
+        let content = &p["attachments"][0]["content"];
+        assert_eq!(content["type"], "AdaptiveCard");
+        assert!(content["body"][1]["text"].as_str().unwrap_or_default().contains("sub-1"));
+    }
+
+    #[test]
     fn test_teams_client_creation() {
         let config = TeamsConfig {
             webhook_url: "https://outlook.office.com/webhook/test".to_string(),
         };
         let client = TeamsClient::new(config).unwrap();
         assert_eq!(client.webhook_url, "https://outlook.office.com/webhook/test");
+    }
+
+    #[tokio::test]
+    async fn test_private_ip_webhook_target_is_rejected() {
+        let config = TeamsConfig {
+            webhook_url: "http://127.0.0.1:8080/webhook".to_string(),
+        };
+        let client = TeamsClient::new(config).unwrap();
+        let result = client.send_test_message("sub-1").await;
+        assert!(result.is_err(), "private-IP webhook target must be rejected");
+    }
+
+    #[tokio::test]
+    async fn test_private_ip_webhook_target_is_rejected_for_events() {
+        let config = TeamsConfig {
+            webhook_url: "http://10.0.0.5/webhook".to_string(),
+        };
+        let client = TeamsClient::new(config).unwrap();
+        let event = sample_event();
+        let result = client.send_event_notification(&event, &[], &[]).await;
+        assert!(result.is_err(), "private-IP webhook target must be rejected");
     }
 
     #[test]
