@@ -1064,6 +1064,29 @@ async fn stream_events_with_contract_filter(pool: PgPool) {
 
 // --- Validation edge-case unit tests (discovered via fuzzing review) ---
 
+/// Regression for #1378: arbitrary UTF-8 (multi-byte chars whose byte
+/// length is 56, NUL bytes, lone 'C') must be rejected without panicking.
+#[test]
+fn validate_contract_id_fuzz_regression_no_panic() {
+    let multibyte = format!("C{}", "\u{e9}".repeat(27) + "A"); // 56 bytes, non-ASCII
+    assert_eq!(multibyte.len(), 56);
+    for s in ["C", "\0", "C\0", multibyte.as_str(), &"\u{1F600}".repeat(14)] {
+        assert!(validate_contract_id(s).is_err());
+        assert_eq!(validate_contract_id(s).is_ok(), validate_contract_id(s).is_ok());
+    }
+    let valid = format!("C{}", "A".repeat(55));
+    assert!(validate_contract_id(&valid).is_ok());
+}
+
+/// `/openapi.json` carries `info.x-logo` for Redoc (#1357).
+#[test]
+fn openapi_value_has_x_logo() {
+    let spec = openapi_value();
+    let logo = &spec["info"]["x-logo"];
+    assert_eq!(logo["altText"], "SorobanPulse");
+    assert!(logo["url"].as_str().unwrap().starts_with("data:image/svg+xml"));
+}
+
 #[test]
 fn validate_contract_id_empty_returns_err() {
     assert!(validate_contract_id("").is_err());

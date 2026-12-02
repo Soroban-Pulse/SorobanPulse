@@ -29,6 +29,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The library uses sqlx::query! macros; without a live DATABASE_URL they
+  # must compile from the checked-in .sqlx cache, otherwise every target fails
+  # to build and is misreported as a crash (#1377, #1378, #1379).
+  SQLX_OFFLINE: 'true'
   FUZZ_SECS: ${{ github.event.inputs.fuzz_duration_secs || '300' }}
 
 jobs:
@@ -68,6 +72,13 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
 
+      - name: Build fuzz target
+        run: |
+          set -euo pipefail
+          # Log to the same file the issue reporter reads, so a compile error
+          # here is classified as a build failure rather than a crash.
+          cargo fuzz build "${{ matrix.target }}" 2>&1 | tee "/tmp/fuzz-${{ matrix.target }}.log"
+
       - name: Run fuzz target for ${{ env.FUZZ_SECS }}s
         id: fuzz_run
         run: |
@@ -92,7 +103,7 @@ jobs:
             -max_total_time="${SECS}" \
             -rss_limit_mb=512 \
             -artifact_prefix="${ARTIFACT_DIR}/" \
-            2>&1 | tee "/tmp/fuzz-${TARGET}.log"
+            2>&1 | tee -a "/tmp/fuzz-${TARGET}.log"
 
           # cargo-fuzz exits non-zero only on a crash/hang/OOM.
           echo "fuzz_exit=$?" >> "$GITHUB_OUTPUT"
@@ -115,6 +126,8 @@ jobs:
           retention-days: 30
 
       - name: Report crash or build failure as GitHub Issue
+        # The script below classifies compiler errors in the log as a build
+        # failure, so build errors are never misreported as crashes.
         if: failure()
         uses: actions/github-script@v7
         with:
