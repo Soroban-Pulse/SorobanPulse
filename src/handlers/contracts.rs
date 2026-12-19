@@ -1991,6 +1991,72 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn stellar_rpc_client_returns_value_on_success() {
+        let client = StellarRpcClient::with_timeout(std::time::Duration::from_millis(50));
+        let result: Result<u32, StellarRpcError> = client
+            .request(async { Ok::<u32, String>(42) })
+            .await;
+        assert_eq!(result, Ok(42));
+    }
+
+    #[tokio::test]
+    async fn stellar_rpc_client_times_out_slow_requests() {
+        let client = StellarRpcClient::with_timeout(std::time::Duration::from_millis(10));
+        let result: Result<u32, StellarRpcError> = client
+            .request(async {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                Ok::<u32, String>(1)
+            })
+            .await;
+        assert_eq!(result, Err(StellarRpcError::Timeout));
+        let err: AppError = StellarRpcError::Timeout.into();
+        assert!(matches!(err, AppError::ServiceUnavailable(_)));
+    }
+
+    #[tokio::test]
+    async fn stellar_rpc_client_maps_upstream_errors_without_leaking_details() {
+        let client = StellarRpcClient::with_timeout(std::time::Duration::from_millis(50));
+        let result: Result<u32, StellarRpcError> = client
+            .request(async { Err::<u32, String>("secret-token-xyz".to_string()) })
+            .await;
+        match result {
+            Err(StellarRpcError::Upstream(msg)) => {
+                assert!(!msg.contains("secret-token-xyz"));
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stellar_rpc_timeout_is_bounded() {
+        let timeout = stellar_rpc_timeout();
+        assert!(timeout >= std::time::Duration::from_millis(1));
+        assert!(timeout <= std::time::Duration::from_millis(120_000));
+    }
+
+    #[test]
+    fn event_idempotency_key_is_stable_across_retries_and_restarts() {
+        let first = event_idempotency_key("tenant-a", " cabc ", 100, "ABCdef", 2);
+        let retry = event_idempotency_key("tenant-a", "CABC", 100, "abcdef", 2);
+        assert_eq!(first, retry);
+        assert_eq!(first, "tenant-a:CABC:100:abcdef:2");
+    }
+
+    #[test]
+    fn event_idempotency_key_is_tenant_scoped() {
+        let a = event_idempotency_key("tenant-a", "CABC", 100, "abcdef", 2);
+        let b = event_idempotency_key("tenant-b", "CABC", 100, "abcdef", 2);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn event_idempotency_key_distinguishes_event_index() {
+        let a = event_idempotency_key("tenant-a", "CABC", 100, "abcdef", 1);
+        let b = event_idempotency_key("tenant-a", "CABC", 100, "abcdef", 2);
+        assert_ne!(a, b);
+    }
+
+    #[tokio::test]
     async fn invalidate_contract_specs_marks_summary_stale() {
         let contract_id = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM";
         crate::contract_specs::mark_contract_specs_fresh(contract_id).await;
